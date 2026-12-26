@@ -78,6 +78,20 @@ data_participant_cleaning_summary <- data.frame(
 data_participant_cleaning_summary
 
 
+# ------------correct participant age---------------
+# Participant 040's recorded age of 59 was a coding error; the correct age is
+# 29. Keep the original value for traceability.
+my_data <- my_data %>%
+  mutate(
+    age_raw = age,
+    age = if_else(
+      SubID == "040" & age == 59,
+      29,
+      age
+    )
+  )
+
+
 # ------------correct number responses---------------
 # Keep the original response, then correct the known keypad error:
 # for ENS participants only, response 7 means that the participant intended
@@ -114,13 +128,13 @@ data_number_response_correction_summary <- data.frame(
 data_number_response_correction_summary
 
 
-# # check participants info
-# df_check_participants <- my_data %>%
-#   group_by(SubID, age, sex) %>%
-#   tally()
-# 
-# # mean age
-# mean(df_check_participants$age)
+# check participants info
+df_check_participants <- my_data %>%
+  group_by(SubID, age, sex) %>%
+  tally()
+
+# mean age
+mean(df_check_participants$age)
 
 
 # ------------plot theme--------------
@@ -161,6 +175,30 @@ data_number_deviation <- my_data %>%
     correct_num
   )
 
+
+# Test overall underreporting, giving each participant one observation.
+# All valid number reports contribute, including overreports.
+data_number_overall_by_pp <- data_number_deviation %>%
+  group_by(SubID) %>%
+  summarise(mean_number_deviation = mean(number_deviation), .groups = "drop")
+
+result_number_underreporting <- stats::t.test(
+  data_number_overall_by_pp$mean_number_deviation,
+  mu = 0,
+  alternative = "less"
+)
+result_number_underreporting
+
+# One-sample Cohen's d relative to zero, using the SD of participant means.
+result_number_effect_size <- data_number_overall_by_pp %>%
+  summarise(
+    n_participants = n(),
+    mean_error = mean(mean_number_deviation),
+    sd_error = sd(mean_number_deviation),
+    cohen_d = mean_error / sd_error
+  )
+
+result_number_effect_size
 
 # Calculate each participant's mean deviation for each set size.
 data_number_deviation_by_pp <- data_number_deviation %>%
@@ -470,12 +508,11 @@ my_plot_number_percentage
 n_trials_before_other_analysis_filter <- nrow(my_data)
 
 my_data_other_analysis <- my_data %>%
-  filter(number_deviation %in% c(-1, 0)) %>%
+  filter(number_deviation <= 0) %>%
   mutate(
     trial_type = factor(
-      number_deviation,
-      levels = c(-1, 0),
-      labels = c("RM", "Correct")
+      if_else(number_deviation < 0, "RM", "Correct"),
+      levels = c("RM", "Correct")
     )
   ) %>%
   arrange(
@@ -492,7 +529,7 @@ n_trials_removed_other_analysis <-
   n_trials_before_other_analysis_filter -
   n_trials_after_other_analysis_filter
 
-# 94.5% trials deviation = -1 and 0 
+# Percentage of trials with an underreport or a correct report.
 percentage_trials_kept_other_analysis <-
   n_trials_after_other_analysis_filter /
   n_trials_before_other_analysis_filter * 100
@@ -688,6 +725,8 @@ data_dot_deviation_model <-
       factor(trial_type),
       ref = "Correct"
     ),
+    # A numeric slope gives || one RM-versus-correct random coefficient.
+    rm_slope = as.numeric(trial_type == "RM"),
     set_size = factor(
       correct_num,
       levels = c(3, 4)
@@ -704,7 +743,7 @@ model_dot_deviation <- lmerTest::lmer(
     trial_type *
       set_size *
       innermost_eccentricity +
-    (1 + trial_type || SubID),
+    (1 + rm_slope || SubID),
   data = data_dot_deviation_model,
   REML = TRUE,
   control = lme4::lmerControl(
@@ -736,7 +775,8 @@ emm_dot_deviation <- emmeans::emmeans(
   model_dot_deviation,
   ~ trial_type |
     set_size * innermost_eccentricity,
-  lmer.df = "satterthwaite"
+  lmer.df = "satterthwaite",
+  lmerTest.limit = nrow(data_dot_deviation_model)
 )
 
 result_dot_RM_vs_correct <- emmeans::contrast(
